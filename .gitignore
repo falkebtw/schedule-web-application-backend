@@ -1,0 +1,13 @@
+node_modules/
+.env
+
+# Старый JSON-архив истории; после перехода на PostgreSQL он больше не обновляется.
+data/history/
+
+# Рабочая база SQLite и её служебные файлы WAL.
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+# Локальные дампы PostgreSQL.
+data/backups/
