@@ -8,7 +8,7 @@ Node.js backend для редактирования школьного расп�
 всех учителей.
 
 Фронтенд-редактор находится в отдельном репозитории:
-[falkebtw/schedule-web-application](https://github.com/falkebtw/schedule-web-application).
+[falkebtw/schedule-web-application-frontend](https://github.com/falkebtw/schedule-web-application-frontend).
 Для показа киоска frontend-репозиторий не нужен: его CSS лежит рядом с
 backend в `src/kioskStyles.css` и `src/kioskColwidths.css` и встраивается
 в HTML при генерации страницы.
