@@ -3,16 +3,13 @@
 const fs = require('fs');
 const path = require('path');
 
-// Страница киоска самодостаточна: CSS встраивается в HTML, поэтому ей не
-// нужны ни внешние файлы рядом, ни отдельные маршруты для стилей.
+// Страница киоска самодостаточна: CSS лежит рядом с backend и встраивается
+// в HTML. Отдельный frontend-репозиторий для работы этой страницы не нужен.
 function readStylesheet(name) {
-  return fs.readFileSync(
-    path.join(__dirname, '..', '..', 'schedule-frontend', 'src', name),
-    'utf-8'
-  );
+  return fs.readFileSync(path.join(__dirname, name), 'utf-8');
 }
 
-const KIOSK_STYLES = `${readStylesheet('styles.css')}\n${readStylesheet('colwidths.css')}`;
+const KIOSK_STYLES = `${readStylesheet('kioskStyles.css')}\n${readStylesheet('kioskColwidths.css')}`;
 
 function escapeHtml(str) {
   return String(str)
