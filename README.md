@@ -140,8 +140,35 @@ npm run dev
 
 React-редактор запускается отдельно из `schedule-frontend` командой
 `npm run dev` (по умолчанию `http://localhost:5173`). В production его
-статику будет отдавать отдельный frontend-контейнер с nginx; конфигурация
-Docker будет добавлена отдельным этапом.
+статику и проксирование запросов обеспечивает frontend-контейнер с nginx.
+
+### Запуск всего стека в Docker Compose
+
+В корне backend-репозитория лежит `compose.yaml` для трёх сервисов:
+
+- `frontend` — собранный React и nginx, наружу открыт только порт 80;
+- `backend` — Node.js API;
+- `db` — PostgreSQL с named volume `pgdata`.
+
+Обе папки должны лежать рядом. По умолчанию compose ищет frontend в
+`../schedule-web-application-frontend`. Если каталог называется иначе,
+добавь в `.env` backend-репозитория строку `SCHEDULE_FRONTEND_CONTEXT=../имя-каталога`.
+При необходимости так же задаётся `SCHEDULE_BACKEND_CONTEXT`.
+
+Запуск из корня backend-репозитория:
+
+```bash
+docker compose up -d --build
+```
+
+Compose сам читает `.env` этого каталога. Значения `PGUSER`, `PGPASSWORD`,
+`PGDATABASE` используются для PostgreSQL, а `API_KEY` передаётся frontend
+как build-аргумент `VITE_API_KEY`. Порт backend `4000` и база `5432` наружу
+не публикуются. После старта nginx доступен на `http://IP-сервера/`;
+страницы киоска — по путям `/kiosk...`.
+
+Остановить стек можно командой `docker compose down`. Она не удаляет
+данные, но `docker compose down -v` удалит volume `pgdata` вместе с базой.
 
 Страница `/kiosk` не требует входа и доступна только для чтения. На ней есть
    переключатель «Младшие классы» / «Старшие классы» / «Учителя», затем обычные
@@ -336,6 +363,9 @@ schedule-backend/
     postgres-store.test.js
     server-postgres.test.js
   .env.example
+  .dockerignore
+  Dockerfile
+  compose.yaml
   package.json
 ```
 

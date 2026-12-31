@@ -1,0 +1,58 @@
+# Запуск из корня репозитория backend:
+#   docker compose up -d --build
+#
+# Compose автоматически читает .env из текущего каталога. Если фронтенд
+# лежит в соседней папке с другим именем, задайте в .env:
+#   SCHEDULE_FRONTEND_CONTEXT=../каталог-фронтенда
+
+name: schedule
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: ${PGDATABASE}
+      POSTGRES_USER: ${PGUSER}
+      POSTGRES_PASSWORD: ${PGPASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER} -d ${PGDATABASE}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ${SCHEDULE_BACKEND_CONTEXT:-.}
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4000
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
+      PGDATABASE: ${PGDATABASE}
+    expose:
+      - "4000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ${SCHEDULE_FRONTEND_CONTEXT:-../schedule-web-application-frontend}
+      args:
+        VITE_API_KEY: ${API_KEY}
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
