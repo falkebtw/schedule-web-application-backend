@@ -1,5 +1,7 @@
 'use strict';
 
+const locks = require('./cellLocks');
+
 const fs = require('fs');
 const { getPool, withTransaction } = require('./database');
 const { operationStore } = require('./operationStore');
@@ -123,6 +125,7 @@ async function deleteTeacher(teacherId, { operation = null } = {}) {
 
   return withTransaction(async (client) => {
     await lockRevision(client);
+    await locks.ensureFree(client, ['teachers', teacherId]);
     const { rows } = await client.query(
       'DELETE FROM teachers WHERE id = $1 RETURNING id, name',
       [teacherId]
@@ -139,7 +142,7 @@ async function deleteTeacher(teacherId, { operation = null } = {}) {
 
 async function setTeacherCell(
   { teacherId, dayIndex, lessonNumber, className },
-  { operation = null } = {}
+  { operation = null, proof } = {}
 ) {
   if (!Number.isInteger(teacherId)) {
     return { error: 'teacherId должен быть целым числом', status: 400 };
@@ -165,6 +168,8 @@ async function setTeacherCell(
       return { error: `Учитель с id ${teacherId} не найден`, status: 404 };
     }
 
+    const cell = { teacherId, dayIndex, lessonNumber };
+    await locks.consume(client, locks.teacherKey(cell), proof, await locks.teacherValue(client, cell));
     if (normalizedClass === '') {
       await client.query(
         `DELETE FROM teacher_cells
@@ -247,6 +252,7 @@ async function seedTeachersIfEmpty() {
 }
 
 module.exports = {
+  isValidCellPosition,
   getTeachersSnapshot,
   addTeacher,
   deleteTeacher,

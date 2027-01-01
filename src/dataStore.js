@@ -1,5 +1,7 @@
 'use strict';
 
+const locks = require('./cellLocks');
+
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -397,7 +399,7 @@ async function deleteHistoryEntry(program, id, { operation = null } = {}) {
 async function withScheduleWrite(
   program,
   mutator,
-  { snapshotReason = null, operation = null } = {}
+  { snapshotReason = null, operation = null, guard = null } = {}
 ) {
   assertProgram(program);
   return withTransaction(async (client) => {
@@ -407,6 +409,7 @@ async function withScheduleWrite(
     if (!lock.rows[0]) throw new Error('В базе отсутствует ревизия расписания');
 
     const schedule = await readScheduleFrom(client, program);
+    if (guard) await guard(client, schedule);
     const originalSnapshot = snapshotReason ? JSON.stringify(schedule) : null;
     const outcome = (await mutator(schedule)) || {};
     if (outcome.error) return outcome; // ошибка до каких-либо записей
@@ -434,6 +437,7 @@ async function importSchedule(program, schedule, { operation = null } = {}) {
   assertValidSchedule(schedule);
   return withTransaction(async (client) => {
     await client.query("SELECT value FROM meta WHERE key = 'revision' FOR UPDATE");
+    await locks.ensureFree(client, [program]);
     const current = await readScheduleFrom(client, program);
     await insertCurrentSnapshot(client, program, current, 'Импорт из Excel');
     await replaceSchedule(client, program, schedule);
@@ -451,6 +455,7 @@ async function rollbackTo(program, id, { operation = null } = {}) {
 
   return withTransaction(async (client) => {
     await client.query("SELECT value FROM meta WHERE key = 'revision' FOR UPDATE");
+    await locks.ensureFree(client, [program]);
     const { rows } = await client.query(
       'SELECT id, created_at, snapshot_json FROM history WHERE id = $1 AND program = $2',
       [id, program]

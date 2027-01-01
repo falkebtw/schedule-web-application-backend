@@ -234,8 +234,28 @@ backend в одной транзакции:
 изменении. `program` можно не передавать — тогда используется программа
 текущего пользователя; переданный чужой `program` получает `403`.
 
-- `PATCH /api/schedule/cell` — изменить `subject` и/или `room`. Поля:
-  `program`, `sheetId`, `className`, `lessonNumber`, `day`; `operationId`
+**Блокировки ячеек** (миграция 004). Обновите оба приложения и перезагрузите
+старые вкладки. Сервер отклоняет запись без действующей блокировки.
+
+1. Перед вводом отправьте `POST /api/cell-locks` с `{ action: "acquire", cell }`.
+   Для класса укажите в `cell` поля `program, sheetId, className, lessonNumber, day`
+   и `field` со значением `subject` или `room`. Для учителя передайте
+   `{ field: "teacher", teacherId, dayIndex, lessonNumber }`.
+2. Используйте актуальное значение из ответа `{ token, value }`. Каждые 10 секунд
+   продлевайте блокировку тем же POST с `{ action: "renew", token }`.
+   Через 30 секунд без продления блокировка истекает.
+3. При отмене отправьте `{ action: "release", token }`. При записи передайте
+   токен как `lockToken` в PATCH. Запись и освобождение происходят в одной
+   транзакции. Если ячейка занята или право записи утрачено, сервер вернёт 409.
+   После потери ответа повторяйте сохранение с тем же `operationId`.
+
+`GET /api/cell-locks` возвращает занятые координаты без токенов для своей
+программы и общей таблицы учителей. Импорт и откат ждут освобождения
+раздела (ответ 409). Удаление урока требует свободного класса из-за
+перенумерации. Блокировки не меняют ревизию киоска.
+
+- `PATCH /api/schedule/cell` — изменить одно поле `subject` или `room`. Поля:
+  `program`, `sheetId`, `className`, `lessonNumber`, `day`, `lockToken`; `operationId`
   необязателен.
 - `POST /api/schedule/class` — добавить класс в конец выбранной параллели:
   `{ "program": "junior", "sheetId": "junior-grade1", "className": "1В" }`.
@@ -281,7 +301,7 @@ backend в одной транзакции:
 - `POST /api/teachers` — `{ "name": "Іванова А.А.", "operationId"? }`.
   Создаёт учителя без занятий; имя уникально без учёта регистра.
 - `PATCH /api/teachers/cell` — `{ teacherId, dayIndex, lessonNumber,
-  className, operationId? }`. Вписать класс; `className: ""` удаляет класс
+  className, lockToken, operationId? }`. Вписать класс; `className: ""` удаляет класс
   из ячейки. Недопустимый день/урок (например, 7-й урок в четверг) — `400`.
 - `DELETE /api/teachers` — `{ teacherId, operationId? }`. Удаляет учителя и
   все его занятия.

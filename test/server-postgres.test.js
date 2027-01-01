@@ -91,6 +91,14 @@ let server;
 let baseUrl;
 const sessionTokens = { junior: '', senior: '' };
 
+async function acquire(cell, actor) {
+  const result = await request('/api/cell-locks', {
+    method: 'POST', actor: actor || cell.program || 'senior', body: { action: 'acquire', cell },
+  });
+  assert.equal(result.res.status, 200, result.json.error);
+  return result.json.token;
+}
+
 async function loginAs(username, password) {
   const res = await fetch(`${baseUrl}/api/login`, {
     method: 'POST',
@@ -430,6 +438,7 @@ test('Postgres API, история, operationId и /kiosk работают вм�
     subject: 'музыка і спевы',
     operationId: 'junior-edit-0001',
   };
+  juniorEditPayload.lockToken = await acquire({ ...juniorEditPayload, field: 'subject' });
   const juniorEdited = await request('/api/schedule/cell', {
     method: 'PATCH',
     body: juniorEditPayload,
@@ -802,6 +811,8 @@ test('расписание учителей: импорт шаблона, рол
     className: '5а',
     operationId: 'teacher-cell-set-0001',
   };
+  const target = { ...cellPayload, field: 'teacher' };
+  cellPayload.lockToken = await acquire(target);
   const cellSaved = await request('/api/teachers/cell', {
     method: 'PATCH',
     actor: 'senior',
@@ -826,7 +837,7 @@ test('расписание учителей: импорт шаблона, рол
   const clearedCell = await request('/api/teachers/cell', {
     method: 'PATCH',
     actor: 'senior',
-    body: { ...cellPayload, className: '', operationId: 'teacher-cell-clear-0001' },
+    body: { ...cellPayload, lockToken: await acquire(target), className: '', operationId: 'teacher-cell-clear-0001' },
   });
   assert.equal(clearedCell.res.status, 200);
   assert.deepEqual(
@@ -849,7 +860,7 @@ test('расписание учителей: импорт шаблона, рол
   const cellSetAgain = await request('/api/teachers/cell', {
     method: 'PATCH',
     actor: 'senior',
-    body: { ...cellPayload, operationId: 'teacher-cell-set-0002' },
+    body: { ...cellPayload, lockToken: await acquire(target), operationId: 'teacher-cell-set-0002' },
   });
   assert.equal(cellSetAgain.res.status, 200);
   assert.deepEqual(
@@ -976,4 +987,60 @@ test('импорт нового старшего Excel по API собирает
   assert.equal(kiosk.res.status, 200);
   assert.match(kiosk.text, /9В/);
   assert.match(kiosk.text, /10-11 класы/);
+});
+
+function lockAction(action, params, actor = 'senior') {
+  return request('/api/cell-locks', { method: 'POST', actor, body: { action, ...params } });
+}
+
+test('Одна блокировка на поле, защита от удаления, импорта и отката', async () => {
+  const program = 'junior';
+  const cell = { program, sheetId: 'junior-grade1', className: '1А', lessonNumber: '1',
+    day: 'Панядзелак', field: 'subject' };
+  const before = await dataStore.getScheduleSnapshot(program);
+  assert.equal((await lockAction('acquire', { cell })).res.status, 403);
+  const token = await acquire(cell);
+  const room = await acquire({ ...cell, field: 'room' });
+  assert.equal((await lockAction('acquire', { cell }, program)).res.status, 409);
+  const listed = await request('/api/cell-locks', { actor: program });
+  assert.equal(listed.json.length, 2);
+  assert.equal(listed.text.includes(token), false);
+  assert.deepEqual((await request('/api/cell-locks')).json, []);
+  for (const type of ['class', 'lesson']) {
+    const result = await request('/api/schedule/' + type, { method: 'DELETE', body: cell });
+    assert.equal(result.res.status, 409);
+  }
+  await assert.rejects(dataStore.importSchedule(program, before.schedule), { status: 409 });
+  await assert.rejects(dataStore.rollbackTo(program, 'any'), { status: 409 });
+  for (const lockToken of [undefined, room]) {
+    const result = await request('/api/schedule/cell', {
+      method: 'PATCH', body: { ...cell, subject: 'conflict', lockToken },
+    });
+    assert.equal(result.res.status, 409);
+  }
+  assert.deepEqual(await dataStore.getScheduleSnapshot(program), before);
+  await lockAction('release', { token }, program);
+  await lockAction('release', { token: room }, program);
+  assert.deepEqual((await request('/api/cell-locks', { actor: program })).json, []);
+});
+
+test('Блокировка учителя общая для ролей, устаревший токен не влияет на новую правку', async () => {
+  const teacherId = (await request('/api/teachers')).json.teachers[0].id;
+  const cell = { field: 'teacher', teacherId, dayIndex: 0, lessonNumber: 1 };
+  const token = await acquire(cell);
+  assert.equal((await lockAction('renew', { token })).res.status, 200);
+  assert.equal((await lockAction('renew', { token }, 'junior')).res.status, 409);
+  const patch = actor => request('/api/teachers/cell', {
+    method: 'PATCH', actor, body: { ...cell, className: '', lockToken: token },
+  });
+  assert.equal((await patch('junior')).res.status, 409);
+  assert.equal((await request('/api/teachers', { method: 'DELETE', body: { teacherId } })).res.status, 409);
+  assert.equal((await lockAction('acquire', { cell }, 'junior')).res.status, 409);
+  await pool.query('UPDATE cell_locks SET expires_at=0 WHERE token=$1', [token]);
+  assert.equal((await lockAction('renew', { token })).res.status, 409);
+  const next = await acquire(cell, 'junior');
+  await lockAction('release', { token });
+  assert.equal((await patch('senior')).res.status, 409);
+  assert.equal((await lockAction('renew', { token: next }, 'junior')).res.status, 200);
+  await lockAction('release', { token: next }, 'junior');
 });

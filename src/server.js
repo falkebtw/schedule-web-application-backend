@@ -7,6 +7,7 @@ const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
 const {
+  loadSchedule,
   getScheduleSnapshot,
   withScheduleWrite,
   importSchedule,
@@ -26,6 +27,7 @@ const { operationStore, fingerprintPayload } = require('./operationStore');
 const { getPool, closeDatabase } = require('./database');
 const { PROGRAMS, DEFAULT_PROGRAM, isProgram } = require('./programs');
 const {
+  isValidCellPosition,
   getTeachersSnapshot,
   addTeacher,
   deleteTeacher,
@@ -39,6 +41,7 @@ const {
   getConfiguredUsers,
 } = require('./auth');
 
+const locks = require('./cellLocks');
 const app = express();
 
 const API_KEY = (process.env.API_KEY || '').trim();
@@ -320,6 +323,31 @@ app.get(
   })
 );
 
+app.get('/api/cell-locks', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(await locks.list(req.user.program));
+}));
+
+app.post('/api/cell-locks', asyncHandler(async (req, res) => {
+  const { action, token, cell = {} } = req.body || {};
+  const result = await locks.change(action, req.sessionToken, token, async client => {
+    if (cell?.field === 'teacher') {
+      if (!Number.isInteger(cell.teacherId) || !isValidCellPosition(cell.dayIndex, cell.lessonNumber)) {
+        throw new locks.LockError('Недопустимая ячейка учителя', 400);
+      }
+      const teacher = await client.query('SELECT id FROM teachers WHERE id=$1', [cell.teacherId]);
+      if (!teacher.rows.length) throw new locks.LockError('Учитель не найден', 404);
+      return { key: locks.teacherKey(cell), value: await locks.teacherValue(client, cell) };
+    }
+    if (!['subject', 'room'].includes(cell?.field)) throw new locks.LockError('Укажите поле', 400);
+    if (cell.program !== req.user.program) throw new locks.LockError('Нет доступа к разделу', 403);
+    const schedule = await loadSchedule(cell.program, client);
+    const { dayEntry, error } = findCell(schedule, cell);
+    if (error) throw new locks.LockError(error, 404);
+    return { key: locks.classKey(cell.program, cell, cell.field), value: dayEntry[cell.field] };
+  });
+  res.json(result);
+}));
+
 app.patch(
   '/api/schedule/cell',
   asyncHandler(async (req, res) => {
@@ -363,6 +391,10 @@ app.patch(
       return res.status(400).json({ error: 'room должен быть строкой' });
     }
 
+    if ((subject === undefined) === (room === undefined)) {
+      return res.status(400).json({ error: 'Изменяйте только одно поле за раз' });
+    }
+    const field = subject !== undefined ? 'subject' : 'room';
     try {
       const result = await withScheduleWrite(
         program,
@@ -378,7 +410,15 @@ app.patch(
           if (room !== undefined) dayEntry.room = room;
           return {};
         },
-        { operation: operationFor(operation.operationId, scope, fingerprint) }
+        {
+          operation: operationFor(operation.operationId, scope, fingerprint),
+          guard: async (client, schedule) => {
+            const { dayEntry, error } = findCell(schedule, body);
+            if (error) throw new locks.LockError(error, 404);
+            await locks.consume(client, locks.classKey(program, body, field),
+              { token: body.lockToken, session: req.sessionToken }, dayEntry[field]);
+          },
+        }
       );
 
       if (result.error) {
@@ -386,6 +426,7 @@ app.patch(
       }
       sendMutationSuccess(res, result, { operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось сохранить изменения' });
     }
@@ -475,6 +516,7 @@ app.delete(
         program,
         (schedule) => removeClass(schedule, { sheetId, className }),
         {
+          guard: client => locks.ensureFree(client, [program, sheetId, className]),
           snapshotReason: `Удаление класса «${className}»`,
           operation: operationFor(operation.operationId, scope, fingerprint),
         }
@@ -484,6 +526,7 @@ app.delete(
       }
       sendMutationSuccess(res, result, { operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось удалить класс' });
     }
@@ -575,6 +618,7 @@ app.delete(
         program,
         (schedule) => removeLesson(schedule, { sheetId, className, lessonNumber }),
         {
+          guard: client => locks.ensureFree(client, [program, sheetId, className]),
           snapshotReason: `Удаление урока №${lessonNumber} (${className})`,
           operation: operationFor(operation.operationId, scope, fingerprint),
         }
@@ -582,6 +626,7 @@ app.delete(
       if (result.error) return res.status(404).json({ error: result.error });
       sendMutationSuccess(res, result, { operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось удалить урок' });
     }
@@ -642,6 +687,7 @@ app.post(
       });
       sendMutationSuccess(res, result, { operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось сохранить импортированное расписание' });
     }
@@ -752,6 +798,7 @@ app.post(
       }
       sendMutationSuccess(res, result, { operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось откатить расписание' });
     }
@@ -845,6 +892,7 @@ app.delete(
       }
       res.json({ ok: true, ...result, operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось удалить учителя' });
     }
@@ -883,13 +931,17 @@ app.patch(
           lessonNumber: body.lessonNumber,
           className: body.className,
         },
-        { operation: operationFor(operation.operationId, scope, fingerprint) }
+        {
+          operation: operationFor(operation.operationId, scope, fingerprint),
+          proof: { token: body.lockToken, session: req.sessionToken },
+        }
       );
       if (result.error) {
         return res.status(result.status || 400).json({ error: result.error });
       }
       res.json({ ok: true, ...result, operationId: operation.operationId });
     } catch (err) {
+      if (err instanceof locks.LockError) throw err;
       console.error(err);
       res.status(500).json({ error: 'Не удалось сохранить класс в ячейке' });
     }
@@ -963,6 +1015,7 @@ app.use('/api', (req, res) => {
 // Обработка ошибок
 // ---------------------------------------------------------------------------
 app.use((err, req, res, next) => {
+  if (err instanceof locks.LockError) return res.status(err.status).json({ error: err.message });
   if (err instanceof multer.MulterError) {
     const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
     return res.status(status).json({ error: 'Ошибка загрузки файла: ' + err.message });
